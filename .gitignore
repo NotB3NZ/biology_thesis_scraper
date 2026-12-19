@@ -1,0 +1,35 @@
+# Python environment and build products
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+build/
+dist/
+*.egg-info/
+
+# Editor, OS and local secrets
+.DS_Store
+.env
+.env.*
+.vscode/
+.idea/
+
+# Local research data and generated scraper artifacts
+/data/input/*
+!/data/input/.gitkeep
+/data/output/*
+!/data/output/.gitkeep
+/data/logs/*
+!/data/logs/.gitkeep
+/data/checkpoints/*
+!/data/checkpoints/.gitkeep
+/data/cache/*
+!/data/cache/.gitkeep
+
+# Custom checkpoint paths outside data/
+*.sqlite3
+*.sqlite3-*
+*.sqlite3.lock

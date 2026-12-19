@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=66"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bio-datascraper"
+version = "0.1.0"
+description = "Resumable botanical distribution enrichment for plant trade data"
+readme = "README.md"
+requires-python = ">=3.9"
+dynamic = ["dependencies"]
+
+[project.scripts]
+bio-datascraper = "bio_datascraper.cli:main"
+
+[tool.setuptools.dynamic]
+dependencies = {file = ["requirements.txt"]}
+
+[tool.setuptools.packages.find]
+include = ["bio_datascraper*"]
