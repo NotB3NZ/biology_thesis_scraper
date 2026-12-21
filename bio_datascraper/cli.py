@@ -41,6 +41,8 @@ def main():
     parser.add_argument("--state", type=Path, help="SQLite checkpoint (managed outputs use data/checkpoints)")
     parser.add_argument("--cache-dir", type=Path, default=DEFAULT_CACHE, help="CDFP HTML cache directory")
     parser.add_argument("--resume", action="store_true", help="Reuse saved results and retry pending lookups")
+    parser.add_argument("--recheck-not-found", action="store_true",
+                        help="Open an existing checkpoint and revisit only saved not-found taxa")
     parser.add_argument("--rows", help="Comma-separated spreadsheet row numbers for validation only")
     parser.add_argument("--delay", type=float, default=1.0, help="Minimum delay between requests in seconds")
     parser.add_argument("--timeout", type=float, default=25.0, help="Request timeout in seconds")
@@ -62,7 +64,8 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             cache = PageCache(args.cache_dir, args.delay, args.timeout, args.retries)
             counts = run_dataset(input_path, output, log, state_path, Scraper(cache),
-                                 args.resume, row_numbers)
+                                 args.resume or args.recheck_not_found, row_numbers,
+                                 recheck_not_found=args.recheck_not_found)
         return 2 if counts.get("pending") else 0
     except KeyboardInterrupt:
         print("Interrupted; rerun with --resume.", file=sys.stderr)

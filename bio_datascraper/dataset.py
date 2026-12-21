@@ -47,7 +47,7 @@ LOG_COLUMNS = [
     "spreadsheet_row", "taxon", "genus", "family", "lookup_field", "lookup_term",
     "source_url", "matched_scientific_name", "match_type", "listed_synonym",
     "original_status_wording", "final_H", "lookup_status", "reason", "first_lookup_row",
-    "lookup_attempts", "failure_history",
+    "lookup_attempts", "failure_history", "mention_evidence",
 ]
 
 
@@ -80,6 +80,7 @@ def export_progress(header, rows, encoding, state, selected, output, log):
                 result.source_url, result.matched_name, result.match_type, result.synonym_name,
                 result.original_status, result.value, result.status, result.reason, first,
                 result.attempts, result.failure_history,
+                json.dumps(result.mention_evidence, ensure_ascii=False) if result.mention_evidence else "",
             ]
 
     write_csv(output, output_rows(), encoding)
@@ -87,7 +88,7 @@ def export_progress(header, rows, encoding, state, selected, output, log):
 
 
 def run_dataset(input_path, output, log, state_path, scraper, resume=False,
-                row_numbers=None, checkpoint_every=5000):
+                row_numbers=None, checkpoint_every=5000, recheck_not_found=False):
     if not resume and not state_path.exists() and (output.exists() or log.exists()):
         raise ValueError("Output or log already exists; choose a new output path")
     header, rows, encoding, digest = read_input(input_path)
@@ -111,12 +112,15 @@ def run_dataset(input_path, output, log, state_path, scraper, resume=False,
             scanned += 1
             key = taxon_key(row[2])
             previous = checkpoint.results.get(key)
-            if key not in attempted and (previous is None or previous.status == "pending"):
+            needs_lookup = previous is None or previous.status == "pending"
+            if recheck_not_found:
+                needs_lookup = previous is not None and previous.value == "not found"
+            if key not in attempted and needs_lookup:
                 attempted.add(key)
                 result = scraper.lookup(row[2], row[6], row[5])
                 if previous is not None:
                     result.attempts = previous.attempts + 1
-                    result.failure_history = previous.failure_history or previous.reason
+                    result.failure_history = previous.failure_history or (previous.reason if previous.status == "pending" else "")
                 if result.status == "pending":
                     result.failure_history = " | ".join(filter(None, (result.failure_history, result.reason)))
                 checkpoint.save(key, result)

@@ -75,7 +75,9 @@ A bare filename passed to `--output` is placed in `data/output/`. Its audit log 
 
 The scraper checks for standalone `sp`, `spp` and `hybrid` terms before making requests. Other taxa are matched through the CDFP family/genus index, with a family-page fallback for an unindexed genus. Explicit scientific-name headings and listed synonyms determine which record supplies the distribution classification, including infraspecific ranks.
 
-The scraper preserves explicit distribution status labels in lowercase and records the original wording. Missing or ambiguous classifications remain blank for manual review. A successful lookup with no matching taxon or synonym returns `not found`.
+The scraper preserves explicit distribution status labels in lowercase and records the original wording. Missing or ambiguous classifications remain blank for manual review. When the name occurs only inside a checklist entry, column H receives `mentioned — status unresolved` and the log records the containing entry, source URL, relationship inferred from nearby wording, and verbatim excerpt (whitespace normalized) in `mention_evidence`. The entry’s status applies only to its accepted taxon and confirmed synonyms. A successful search without a matching name or mention returns `not found`.
+
+To apply this rule to the saved not-found results in an existing checkpoint, run `python3 scrape_distribution.py --recheck-not-found`. This mode skips all other saved results, including pending network failures. Use the usual `--resume` for those failures.
 
 Successful and manual-review results are reused on resume. Pending lookups are retried even if their rows precede the latest checkpoint. Results are committed immediately, and CSV and log snapshots are written every 5,000 original rows, on request failures, on Ctrl-C and upon completion. A failed URL receives up to three attempts per run by default.
 

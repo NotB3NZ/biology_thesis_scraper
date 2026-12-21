@@ -6,7 +6,7 @@ import re
 import sys
 import time
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import quote
 
@@ -198,7 +198,12 @@ def listed_synonyms(record):
         following = " ".join(
             own_text(part, record) if isinstance(part, Tag) else str(part) for part in nodes[index:]
         )
-        name = scientific_name(following)
+        # Bound the citation before looking for a rank after the species author.
+        # Otherwise a variety can be mistaken for a synonym of the whole species.
+        clause = re.split(r"[,;=≡≠]|(?<=\.)\s+(?=[A-Z][a-z]+\s+[a-z]+\b)", following, 1)[0]
+        if re.search(r"\?|\bauct\.?\s+non\b", clause, re.I):
+            continue
+        name = scientific_name(clause, allow_author_rank=True)
         if name:
             synonyms.append(name)
     return tuple(dict.fromkeys(synonyms))
@@ -259,16 +264,52 @@ class Entry:
     value: str
     original_status: str
     reason: str
+    text: str
+
+
+MENTIONED = "mentioned — status unresolved"
+
+
+def mention_relationship(before, after):
+    """Describe the immediate wording. The excerpt is authoritative for review."""
+    if re.match(r"\s*(?:auct\.?\s+non|auct\b)", after, re.I) or re.search(
+        r"(?:≠|misidentified as)\s*$", before, re.I
+    ):
+        return "misapplied name"
+    if RANK.match(after.lstrip()):
+        return "name within an infraspecific taxon"
+    if re.search(r"×\s*$", before) or re.match(r"\s*×", after):
+        return "hybrid parent"
+    if re.match(r"^[^;:!?]{0,65}\bspecies complex\b", after, re.I):
+        return "species complex"
+    if re.search(r"synonym of\s*$", before, re.I):
+        return "synonym discussed in notes"
+    return "other mention"
 
 
 class FamilyPage:
     def __init__(self, entries):
+        self.entries = entries
         self.direct = defaultdict(list)
         self.synonyms = defaultdict(list)
         for entry in entries:
             self.direct[match_key(entry.name)].append(entry)
             for synonym in entry.synonyms:
                 self.synonyms[match_key(synonym)].append((entry, synonym))
+
+    def mentions(self, key, url):
+        if not NAME.match(key):
+            return
+        pattern = re.compile(r"(?<![\w-])" + re.escape(key) + r"(?![\w-])", re.I)
+        for entry in self.entries:
+            for hit in pattern.finditer(entry.text):
+                before = entry.text[max(0, hit.start() - 100):hit.start()]
+                after = entry.text[hit.end():hit.end() + 140]
+                yield {
+                    "entry": entry.name, "url": url,
+                    "relationship": mention_relationship(before, after),
+                    "excerpt": before + hit.group() + after,
+                }
 
 
 def parse_family(html):
@@ -311,7 +352,7 @@ def parse_family(html):
                 raise ValueError(f"Unreadable scientific name heading: {heading_text!r}")
         parent_names[id(record)] = name
         value, raw, reason = classification(record)
-        entries.append(Entry(name, listed_synonyms(record), value, raw, reason))
+        entries.append(Entry(name, listed_synonyms(record), value, raw, reason, own_text(record, record)))
     return FamilyPage(entries)
 
 
@@ -329,6 +370,7 @@ class Result:
     reason: str = ""
     attempts: int = 1
     failure_history: str = ""
+    mention_evidence: list = field(default_factory=list)
 
 
 class Scraper:
@@ -379,9 +421,17 @@ class Scraper:
             result.source_url = " | ".join(urls)
             matches = direct or synonyms
             if not matches:
+                result.mention_evidence = [
+                    hit for url in urls for hit in self.pages[url].mentions(key, url)
+                ]
+                if result.mention_evidence:
+                    result.value = MENTIONED
+                    result.match_type = "mention"
+                    result.reason = "Taxon mentioned without a confirmed match at the requested rank"
+                    return result
                 result.value = "not found"
                 result.status = "complete"
-                result.reason = "No direct scientific-name or listed synonym match on relevant pages"
+                result.reason = "No accepted name, confirmed synonym or mention on relevant pages"
                 return result
 
             # Duplicate identical entries are harmless. Distinct accepted names or

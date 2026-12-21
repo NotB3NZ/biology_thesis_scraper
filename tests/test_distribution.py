@@ -50,7 +50,7 @@ ORCHID_HTML = family_html("""
   <b><i>Testgenus spathulata</i></b> Author.
   = <i>Oldgenus spathulata</i> Author.
   = <i>Testgenus absent</i> Author.
-  ≡ <i>Oldgenus speciosa</i> var. <i>minor</i> Author.
+  ≡ <i>Oldgenus speciosa</i> L. var. <i>minor</i> Author.
   ≠ <i>Testgenus misapplied</i> auct.
   <b>Distribution:</b> Philippines.
   <b>Notes:</b> <i>Testgenus citation</i>; = <i>Testgenus note</i>.
@@ -188,6 +188,29 @@ class ScraperTests(unittest.TestCase):
         self.assertEqual(result.value, "")
         self.assertEqual(new_session.calls, [])
         self.assertEqual(new_cache.cache_hits, 3)
+
+    def test_mentions_are_review_evidence_only(self):
+        page_cache, _ = cache(self.directory, {
+            INDEX_URL: self.index, ORCHIDS: ORCHID_HTML, OTHER: OTHER_HTML
+        })
+        scraper = Scraper(page_cache)
+        for taxon, relationship in (
+            ("Testgenus misapplied", "misapplied name"),
+            ("Oldgenus speciosa", "other mention"),
+            ("Testgenus note", "other mention"),
+        ):
+            with self.subTest(taxon=taxon):
+                result = scraper.lookup(taxon, "", "Orchidaceae")
+                self.assertEqual(result.value, "mentioned — status unresolved")
+                self.assertEqual(result.status, "review")
+                hit, = result.mention_evidence
+                self.assertEqual(hit["entry"], "Testgenus spathulata")
+                self.assertEqual(hit["url"], ORCHIDS)
+                self.assertEqual(hit["relationship"], relationship)
+                self.assertIn(taxon, hit["excerpt"])
+        self.assertEqual(scraper.lookup("Testgenus misappl", "", "Orchidaceae").value, "not found")
+        variant = scraper.lookup("Oldgenus speciosa var. minor", "", "Orchidaceae")
+        self.assertEqual((variant.match_type, variant.value), ("synonym", "nonnative"))
 
     def test_unreadable_page_is_pending(self):
         page_cache, _ = cache(self.directory, {
