@@ -10,7 +10,7 @@ from pathlib import Path
 import requests
 
 from bio_datascraper.cdfp import (
-    FAMILY_BASE, INDEX_URL, PageCache, Scraper, match_key, parse_family,
+    FAMILY_BASE, INDEX_URL, MENTIONED, PageCache, Scraper, match_key, parse_family,
 )
 from bio_datascraper.cli import output_paths
 from bio_datascraper.dataset import run_dataset
@@ -41,6 +41,7 @@ ORCHID_HTML = family_html("""
       var. <b><i>anitum</i></b> (Golamco) Koop.;
       ≡ <i>Paphiopedilum anitum</i> Golamco.
       <b>Distribution:</b> Philippines.
+      <b>Notes:</b> Part of the <i>Testgenus</i> <i>nested</i> species complex.
       <span class="annotation naturalized">Naturalized.</span>
       <span class="annotation invasive">Invasive.</span>
     </li>
@@ -52,8 +53,13 @@ ORCHID_HTML = family_html("""
   = <i>Testgenus absent</i> Author.
   ≡ <i>Oldgenus speciosa</i> L. var. <i>minor</i> Author.
   ≠ <i>Testgenus misapplied</i> auct.
+  ?= <i>Testgenus tentative</i> Author.
+  = <i>?Testgenus probable</i> Author.
+  = <i>Testgenus misuse</i> auct. non Author.
   <b>Distribution:</b> Philippines.
   <b>Notes:</b> <i>Testgenus citation</i>; = <i>Testgenus note</i>.
+  <i>Testgenus parenta</i> × <i>Testgenus parentb</i>.
+  <i>Testgenus ranked</i> (L.) Author ssp. <i>minor</i> is related.
   <span class="annotation not_native">Non-native.</span>
 </li>
 <li class="species_record">
@@ -71,6 +77,7 @@ ORCHID_HTML = family_html("""
 </li>
 <li class="species_record">
   <b><i>Testgenus introduced</i></b>
+  <b>Notes:</b> Compared with <i>Testgenus nested</i>.
   <span class="annotation">Not native.</span>
   <span class="annotation">Introduced.</span>
 </li>
@@ -196,12 +203,18 @@ class ScraperTests(unittest.TestCase):
         scraper = Scraper(page_cache)
         for taxon, relationship in (
             ("Testgenus misapplied", "misapplied name"),
-            ("Oldgenus speciosa", "other mention"),
+            ("Oldgenus speciosa", "name within an infraspecific taxon"),
             ("Testgenus note", "other mention"),
+            ("Testgenus tentative", "tentative synonym"),
+            ("Testgenus probable", "tentative synonym"),
+            ("Testgenus misuse", "misapplied name"),
+            ("Testgenus parenta", "hybrid parent"),
+            ("Testgenus parentb", "hybrid parent"),
+            ("Testgenus ranked", "name within an infraspecific taxon"),
         ):
             with self.subTest(taxon=taxon):
                 result = scraper.lookup(taxon, "", "Orchidaceae")
-                self.assertEqual(result.value, "mentioned — status unresolved")
+                self.assertEqual(result.value, MENTIONED)
                 self.assertEqual(result.status, "review")
                 hit, = result.mention_evidence
                 self.assertEqual(hit["entry"], "Testgenus spathulata")
@@ -211,6 +224,80 @@ class ScraperTests(unittest.TestCase):
         self.assertEqual(scraper.lookup("Testgenus misappl", "", "Orchidaceae").value, "not found")
         variant = scraper.lookup("Oldgenus speciosa var. minor", "", "Orchidaceae")
         self.assertEqual((variant.match_type, variant.value), ("synonym", "nonnative"))
+        variant_mention = scraper.lookup("Testgenus ranked subsp. minor", "", "Orchidaceae")
+        self.assertEqual(variant_mention.value, MENTIONED)
+        self.assertIn("Testgenus ranked (L.) Author ssp. minor", variant_mention.mention_evidence[0]["excerpt"])
+        self.assertEqual(scraper.lookup("Testgenus ranked var. minor", "", "Orchidaceae").value, "not found")
+        nested = scraper.lookup("Testgenus nested", "", "Orchidaceae")
+        self.assertEqual(nested.value, MENTIONED)
+        self.assertEqual(
+            [(hit["entry"], hit["relationship"]) for hit in nested.mention_evidence],
+            [("Paphiopedilum adductum var. anitum", "species complex"),
+             ("Testgenus introduced", "other mention")],
+        )
+
+    def test_recheck_only_saved_not_found_taxa(self):
+        source = self.directory / "input.csv"
+        output = self.directory / "output.csv"
+        log = self.directory / "output.lookup.csv"
+        state = self.directory / "output.sqlite3"
+        header = ["Year", "App.", "Taxon", "Class", "Order", "Family", "Genus",
+                  "Distribution (CO's Digital)", "Other", "DENR", "IUCN"]
+        taxa = ["Testgenus note", "Testgenus note", "Testgenus unknown",
+                "Paphiopedilum adductum", "Paphiopedilum sp.", "Testgenus missing", "Failgenus plant"]
+        rows = [[str(n), "", name, "", "", "Orchidaceae", "", "", "N/A", "", "N/A"]
+                for n, name in enumerate(taxa, 1)]
+        rows[-1][5:7] = ["Otheraceae", "Failgenus"]
+        write_csv(source, [header, *rows])
+        original = source.read_bytes()
+        old_page = ORCHID_HTML.replace(b"= <i>Testgenus note</i>.", b"")
+        page_cache, _ = cache(self.directory / "pages", {
+            INDEX_URL: self.index, ORCHIDS: old_page, OTHER: requests.Timeout("simulated")
+        })
+        run_dataset(source, output, log, state, Scraper(page_cache))
+        _, before, _, _ = read_input(output)
+        self.assertEqual([row[7] for row in before], ["not found", "not found", "not found", "native", "N/A", "", ""])
+        with sqlite3.connect(state) as db:
+            # Simulate a checkpoint written before the new evidence field existed.
+            saved = dict(db.execute("SELECT taxon, result FROM results"))
+            for key, value in saved.items():
+                result = json.loads(value)
+                result.pop("mention_evidence", None)
+                saved[key] = json.dumps(result)
+                db.execute("UPDATE results SET result=? WHERE taxon=?", (saved[key], key))
+
+        page_cache.path(ORCHIDS).write_bytes(ORCHID_HTML)
+        new_cache, new_session = cache(self.directory / "pages", {})
+        scraper = Scraper(new_cache)
+        counts = run_dataset(source, output, log, state, scraper, resume=True, recheck_not_found=True)
+        self.assertEqual(counts, {"complete": 3, "review": 3, "pending": 1})
+        self.assertEqual(scraper.lookups, 2)
+        self.assertEqual(new_session.calls, [])
+        self.assertEqual(new_cache.cache_hits, 2)
+        new_header, after, _, _ = read_input(output)
+        self.assertEqual(new_header, header)
+        self.assertEqual(len(after), len(before))
+        self.assertEqual([row[7] for row in after], [MENTIONED, MENTIONED, "not found", "native", "N/A", "", ""])
+        self.assertEqual([row[:7] + row[8:] for row in after], [row[:7] + row[8:] for row in before])
+        with sqlite3.connect(state) as db:
+            updated = dict(db.execute("SELECT taxon, result FROM results"))
+        for key, value in saved.items():
+            if json.loads(value)["value"] != "not found":
+                self.assertEqual(updated[key], value)
+        with log.open(newline="") as handle:
+            audit = list(csv.DictReader(handle))
+        self.assertEqual(audit[0]["lookup_status"], "review")
+        self.assertEqual(audit[0]["mention_evidence"], audit[1]["mention_evidence"])
+        self.assertEqual(json.loads(audit[0]["mention_evidence"])[0]["entry"], "Testgenus spathulata")
+        self.assertEqual(audit[0]["failure_history"], "")
+        self.assertEqual(audit[1]["first_lookup_row"], "2")
+
+        resume_cache, resume_session = cache(self.directory / "pages", {OTHER: OTHER_HTML})
+        resumed = Scraper(resume_cache)
+        self.assertEqual(run_dataset(source, output, log, state, resumed, resume=True), {"complete": 4, "review": 3})
+        self.assertEqual(resumed.lookups, 1)
+        self.assertEqual(resume_session.calls, [OTHER])
+        self.assertEqual(source.read_bytes(), original)
 
     def test_unreadable_page_is_pending(self):
         page_cache, _ = cache(self.directory, {

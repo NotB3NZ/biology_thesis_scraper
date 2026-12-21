@@ -25,6 +25,13 @@ RANK_NAMES = {
     "var": "var.", "variety": "var.", "subvar": "subvar.",
     "f": "forma", "form": "forma", "forma": "forma",
 }
+# A rank can follow a short scientific author citation in an entry. Keep the
+# original wording for excerpts while comparing the normalized rank and epithet.
+INFRASPECIFIC_SUFFIX = re.compile(
+    r"\s+(?:(?:\([^();:!?]+\)|(?-i:[A-Z][A-Za-z.-]*)|ex|in|de|van|von|et|&)\s+)*"
+    + RANK.pattern,
+    re.I,
+)
 FIELD = re.compile(r"^(?:distribution|notes?|conservation status|DAO category|natural hybrid)\s*:", re.I)
 STATUS = (
     r"non[-\s‐‑–]*native|not\s+native|not\s+naturali[sz]ed|"
@@ -193,6 +200,8 @@ def listed_synonyms(record):
         preceding_text = own_text(preceding, record) if isinstance(preceding, Tag) else str(preceding)
         if not preceding_text.rstrip().endswith(("=", "≡")):
             continue
+        if re.search(r"\?\s*[=≡]\s*$", preceding_text):
+            continue
         # Names and rank epithets can occupy separate italic elements. Parse
         # the contiguous name, then stop at the author citation that follows.
         following = " ".join(
@@ -201,7 +210,7 @@ def listed_synonyms(record):
         # Bound the citation before looking for a rank after the species author.
         # Otherwise a variety can be mistaken for a synonym of the whole species.
         clause = re.split(r"[,;=≡≠]|(?<=\.)\s+(?=[A-Z][a-z]+\s+[a-z]+\b)", following, 1)[0]
-        if re.search(r"\?|\bauct\.?\s+non\b", clause, re.I):
+        if re.search(r"\?|\bauct\.?\s+non\b|\b(?:possibly|probably|tentative|uncertain)\b", clause, re.I):
             continue
         name = scientific_name(clause, allow_author_rank=True)
         if name:
@@ -276,7 +285,13 @@ def mention_relationship(before, after):
         r"(?:≠|misidentified as)\s*$", before, re.I
     ):
         return "misapplied name"
-    if RANK.match(after.lstrip()):
+    if re.search(r"(?:\?\s*[=≡]|[=≡]\s*\?)\s*$", before) or re.search(
+        r"\b(?:possibly|probably|perhaps|may be|might be)\s+(?:a\s+)?synonym of\s*$", before, re.I
+    ):
+        return "tentative synonym"
+    if re.search(r"[=≡]\s*$", before) and re.search(r"\?", re.split(r"[,;=≡≠]", after, 1)[0]):
+        return "tentative synonym"
+    if INFRASPECIFIC_SUFFIX.match(after):
         return "name within an infraspecific taxon"
     if re.search(r"×\s*$", before) or re.match(r"\s*×", after):
         return "hybrid parent"
@@ -298,17 +313,29 @@ class FamilyPage:
                 self.synonyms[match_key(synonym)].append((entry, synonym))
 
     def mentions(self, key, url):
-        if not NAME.match(key):
+        base = NAME.match(key)
+        if not base:
             return
-        pattern = re.compile(r"(?<![\w-])" + re.escape(key) + r"(?![\w-])", re.I)
+        rank = RANK.match(key[base.end():].lstrip())
+        # The query key uses canonical ranks, while the checklist may spell a
+        # rank differently or place an author between the species and rank.
+        pattern = re.compile(r"(?<![\w-])" + re.escape(base.group()) + r"(?![\w-])", re.I)
         for entry in self.entries:
             for hit in pattern.finditer(entry.text):
+                end = hit.end()
+                if rank:
+                    occurrence = INFRASPECIFIC_SUFFIX.match(entry.text, end)
+                    if not occurrence or (
+                        rank_name(occurrence.group(1)), occurrence.group(2).casefold()
+                    ) != (rank_name(rank.group(1)), rank.group(2).casefold()):
+                        continue
+                    end = occurrence.end()
                 before = entry.text[max(0, hit.start() - 100):hit.start()]
-                after = entry.text[hit.end():hit.end() + 140]
+                after = entry.text[end:end + 140]
                 yield {
                     "entry": entry.name, "url": url,
                     "relationship": mention_relationship(before, after),
-                    "excerpt": before + hit.group() + after,
+                    "excerpt": before + entry.text[hit.start():end] + after,
                 }
 
 
